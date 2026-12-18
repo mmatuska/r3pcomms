@@ -3,7 +3,12 @@
 import serial
 import hid
 import struct
+import sys
 from operator import xor
+
+
+class _NoResponseError(TimeoutError):
+    pass
 
 
 class R3PComms:
@@ -35,7 +40,7 @@ class R3PComms:
             }
             self.s = serial.Serial(**comms_args)
             self.s.port = comport
-            self.s.timeout = 1
+            self.s.timeout = 3 if sys.platform.startswith("freebsd") else 1
         else:
             self.s = None
 
@@ -133,9 +138,28 @@ class R3PComms:
             base_len = 20
 
             header = self.s.read(header_len)
+            if not header:
+                raise _NoResponseError("Serial timeout waiting for response header")
+            if len(header) != header_len:
+                raise TimeoutError(
+                    "Incomplete serial response header: "
+                    f"{len(header)}/{header_len} bytes"
+                )
             preamble, var_len = struct.unpack("<HH", header)
-            payload = self.s.read(base_len + var_len - header_len - 2)
+            if preamble != 0x03AA:
+                raise RuntimeError(f"Unexpected serial preamble: 0x{preamble:04x}")
+            payload_len = base_len + var_len - header_len - 2
+            payload = self.s.read(payload_len)
+            if len(payload) != payload_len:
+                raise TimeoutError(
+                    "Incomplete serial response payload: "
+                    f"{len(payload)}/{payload_len} bytes"
+                )
             crc = self.s.read(2)
+            if len(crc) != 2:
+                raise TimeoutError(
+                    f"Incomplete serial response CRC: {len(crc)}/2 bytes"
+                )
             full_message = header + payload + crc
             if R3PComms.crc16(full_message) == 0:
                 if self.debug_prints >= 1:
@@ -271,9 +295,19 @@ class R3PComms:
             }
         return result
 
-    def query(self, msg: str) -> bytes:
+    def query(self, msg: str, *, retry_on_no_response: bool = False) -> bytes:
         self.tx(msg)
-        rx = self.rx()
+        try:
+            rx = self.rx()
+        except _NoResponseError:
+            if not (retry_on_no_response and sys.platform.startswith("freebsd")):
+                raise
+            if self.debug_prints >= 1:
+                print("No response; retrying read-only request")
+            self.tx(msg)
+            rx = self.rx()
+            if rx is not None and self.get_sequencenum(rx) != self.sequence_num - 1:
+                raise RuntimeError("Serial response sequence does not match retry")
         if rx is None:
             raise ValueError(f"Failure getting response to {msg}")
         return rx
@@ -298,13 +332,17 @@ class R3PComms:
 
     def get_serial(self) -> dict:
         serial_answer_offset = 19
-        answer = self.query("f40d00000000ffff2202010166031600")
+        answer = self.query(
+            "f40d00000000ffff2202010166031600", retry_on_no_response=True
+        )
         serial_result = self.serial_segmenter(answer[serial_answer_offset:])
         return serial_result
 
     def ser_get(self) -> dict:
         metrics_answer_offset = 22
-        answer = self.query("de2d00000000ffff220201016602")
+        answer = self.query(
+            "de2d00000000ffff220201016602", retry_on_no_response=True
+        )
         xanswer = R3PComms.xorit(answer)
         if self.debug_prints >= 1:
             self.debug_print(xanswer, xord=True)

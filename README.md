@@ -34,6 +34,10 @@ options:
 For USB device permissions issues, see: https://github.com/pyusb/pyusb/blob/master/docs/faq.rst#how-to-practically-deal-with-permission-issues-on-linux  
 My River 3 Plus has a USB `vendorID:productID` of `3746:ffff`
 
+On FreeBSD, serial read-only requests are retried once if no response header
+arrives within three seconds. This works around an observed missing first
+response after opening the port; the underlying cause is not yet known.
+
 ### Integration with Home Assistant
 The Arch package installs a script, [homeassistant-mqtt-publisher.sh](scripts/homeassistant-mqtt-publisher.sh), to export the power station's monitored parameters to Home Assistant via MQTT. You can either edit it to uncomment three environment variables and redefine them for your setup or export them in the environment you run the script in:
 ```bash
